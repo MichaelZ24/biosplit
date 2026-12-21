@@ -116,3 +116,33 @@ def matched_purge(split: Split, groups, seed: int = 0) -> tuple[Split, Split]:
         Split(control["train"], control["val"], split.test, f"{split.name}_control", split.seed, meta),
         Split(purged["train"], purged["val"], split.test, f"{split.name}_purged", split.seed, meta),
     )
+
+
+def matched_leak(groups, fractions=(0.7, 0.1, 0.2), seed: int = 0) -> tuple[Split, Split]:
+    """Two splits that isolate group leakage when groups have many records each.
+
+    For data such as beats or sleep epochs, where a record-level split puts every
+    test group in train, :func:`matched_purge` cannot build a control. Here groups
+    are first split as in :func:`group_split`; half of each test group's records
+    become the test set and the other half a "pool". Returns ``(control, purged)``
+    with the same test and val sets and equal train sizes: ``purged`` trains on
+    train-group records only, ``control`` swaps a random subset of them for the pool.
+    """
+    groups = np.asarray(groups)
+    rng = np.random.default_rng(seed)
+    base = group_split(groups, fractions, seed)
+    test, pool = [], []
+    for group in np.unique(groups[base.test]):
+        members = rng.permutation(base.test[groups[base.test] == group])
+        half = (len(members) + 1) // 2
+        test.append(members[:half])
+        pool.append(members[half:])
+    test, pool = np.concatenate(test), np.concatenate(pool)
+    if len(pool) > len(base.train):
+        raise ValueError("test groups are too large to build a size-matched control")
+    kept = np.setdiff1d(base.train, rng.choice(base.train, size=len(pool), replace=False))
+    meta = {"n_leaked": len(pool)}
+    return (
+        Split(np.concatenate([kept, pool]), base.val, test, "matched_control", seed, meta),
+        Split(base.train, base.val, test, "matched_purged", seed, meta),
+    )

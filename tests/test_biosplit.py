@@ -58,3 +58,34 @@ def test_duplicates_and_fit_audit():
     assert report.content_overlap["train/test"]["records"] == 1
     assert bs.check_fit(s.train, s) == {"val": 0, "test": 0}
     assert bs.check_fit(np.arange(20), s) == {"val": 2, "test": 2}
+
+
+def test_matched_leak():
+    GROUPS = np.repeat(np.arange(20), 50)  # many records per group, as with beats or epochs
+    control, purged = bs.matched_leak(GROUPS, seed=0)
+    assert np.array_equal(control.test, purged.test) and np.array_equal(control.val, purged.val)
+    assert len(control.train) == len(purged.train)
+    assert not bs.contaminated_mask(purged, GROUPS).any()
+    assert bs.contaminated_mask(control, GROUPS).all()
+    bs.check_split(purged, groups=GROUPS).raise_if_leaky()
+    assert bs.check_split(control).ok  # still no shared records
+
+
+def test_audit_flags_each_shortcut():
+    s = bs.record_split(1000, seed=0)
+    everything = np.arange(1000)
+    bad = bs.audit(s, groups=GROUPS, fits={"scaler": everything}, selection=s.test, thresholds=s.test)
+    assert bad.flagged == [
+        "group split across partitions",
+        "scaler fit on held-out data",
+        "model selection on test",
+        "thresholds tuned on test",
+    ]
+    with pytest.raises(bs.LeakageError):
+        bad.raise_if_flagged()
+
+    g = bs.group_split(GROUPS, seed=0)
+    good = bs.audit(g, groups=GROUPS, fits={"scaler": g.train}, selection=g.val, thresholds=g.val)
+    assert not good.flagged
+    assert good.not_checked == ["duplicate content across partitions"]
+    assert "fits given" in bs.audit(g).summary()
